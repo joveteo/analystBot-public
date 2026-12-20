@@ -117,8 +117,9 @@ Run once per trading day after the U.S. market close, for example with cron:
 ```bash
 pip install -c constraints.txt -e ".[dev]"
 ruff check src tests
+ruff format --check src tests
 mypy -p analystbot
-python -m unittest discover -s tests
+python -m unittest discover -s tests -t .
 ```
 
 ## Disclaimer
