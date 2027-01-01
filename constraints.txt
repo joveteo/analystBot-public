@@ -6,7 +6,7 @@ ast-serialize==0.13.1
 certifi==2026.11.20
 charset-normalizer==3.5.3
 contourpy==1.4.0
-coverage==7.18.0
+coverage==7.18.1
 cycler==0.12.1
 exchange-calendars==4.13.5
 fonttools==4.69.1
@@ -24,7 +24,7 @@ mypy-extensions==1.2.0
 numpy==2.6.0
 packaging==26.4
 pandas==3.1.2
-pandas-market-calendars==5.7.2
+pandas-market-calendars==5.7.3
 pandas-stubs==3.1.2.261202
 pathspec==1.1.1
 pillow==13.0.0
@@ -33,7 +33,7 @@ pydantic-core==2.50.5
 pyluach==2.3.0
 pyparsing==3.3.4
 python-dateutil==4.0.0
-python-dotenv==1.2.4
+python-dotenv==1.2.5
 requests==2.34.2
 ruff==0.17.8
 tastytrade==13.3.0
