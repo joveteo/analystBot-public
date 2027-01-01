@@ -4,7 +4,7 @@ import argparse
 import sys
 
 from analystbot.core.config import Settings
-from analystbot.core.log_config import setup_logger
+from analystbot.core.log_config import prune_logs, setup_logger
 from analystbot.core.validation import validate_symbol
 from analystbot.pipeline import StageConfig, run_pipeline
 from analystbot.pipeline.stages import (
@@ -112,8 +112,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--rrg",
         action="store_true",
         help=(
-            "Force-generate the weekly S&P 500 sector RRG chart (bypassing the "
-            "Saturday gate) and send it to Telegram"
+            "Force-generate the weekly S&P 500 sector RRG chart, even if it was "
+            "already sent, and send it to Telegram"
         ),
     )
 
@@ -161,6 +161,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
 
     try:
+        prune_logs()
         settings = Settings()
         stages = _get_pipeline_stages(args)
 

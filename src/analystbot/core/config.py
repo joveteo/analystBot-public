@@ -1,6 +1,7 @@
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 try:
     from dotenv import load_dotenv
@@ -8,6 +9,16 @@ try:
     DOTENV_AVAILABLE = True
 except ImportError:
     DOTENV_AVAILABLE = False
+
+
+TASTYTRADE_ENVIRONMENTS = {
+    "production": "production",
+    "prod": "production",
+    "live": "production",
+    "sandbox": "sandbox",
+    "cert": "sandbox",
+    "test": "sandbox",
+}
 
 
 def _looks_like_project_root(path: Path) -> bool:
@@ -23,12 +34,11 @@ def _looks_like_project_root(path: Path) -> bool:
 
 
 def get_project_root() -> Path:
-    for env_key in ("ANALYSTBOT_ROOT", "PROJECT_ROOT"):
-        raw = os.getenv(env_key)
-        if raw:
-            candidate = Path(raw).expanduser().resolve()
-            if candidate.is_dir():
-                return candidate
+    raw = os.getenv("ANALYSTBOT_ROOT")
+    if raw:
+        candidate = Path(raw).expanduser().resolve()
+        if candidate.is_dir():
+            return candidate
 
     cwd = Path.cwd().resolve()
     for path in (cwd, *cwd.parents):
@@ -54,7 +64,7 @@ class Settings:
     tastytrade_client_id: str | None = None
     tastytrade_env: str | None = None
     tastytrade_user_agent: str | None = None
-    fred_api_key: str | None = None
+    fred_api_key: str | None = field(default=None, repr=False)
     telegram_chat_fred_id: str | None = None
     telegram_chat_chart_id: str | None = None
     rrg_run_timezone: str | None = None
@@ -175,6 +185,20 @@ class Settings:
 
         self._validation_errors = missing
         return len(missing) == 0, missing
+
+    def invalid_settings(self) -> list[str]:
+        invalid = []
+        environment = (self.tastytrade_env or "production").strip().lower()
+        if environment not in TASTYTRADE_ENVIRONMENTS:
+            invalid.append("TASTYTRADE_ENV must be production or sandbox")
+        if self.rrg_run_timezone:
+            try:
+                ZoneInfo(self.rrg_run_timezone)
+            except (ZoneInfoNotFoundError, ValueError):
+                invalid.append(
+                    "RRG_RUN_TIMEZONE must be an IANA name such as America/New_York"
+                )
+        return invalid
 
     def ensure_directories(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)

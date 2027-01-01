@@ -73,6 +73,7 @@ class PlanUpdateTests(unittest.TestCase):
         repo = MagicMock()
         repo.symbol_exists.return_value = True
         repo.get_latest_timestamp.return_value = date_str_to_unix("2026-09-14")
+        repo.get_existing_timestamps.return_value = {date_str_to_unix("2026-09-14")}
         with patch.object(
             self.service,
             "get_latest_completed_market_date",
@@ -88,6 +89,7 @@ class PlanUpdateTests(unittest.TestCase):
         repo = MagicMock()
         repo.symbol_exists.return_value = True
         repo.get_latest_timestamp.return_value = date_str_to_unix("2026-09-11")
+        repo.get_existing_timestamps.return_value = {date_str_to_unix("2026-09-11")}
         with patch.object(
             self.service,
             "get_latest_completed_market_date",

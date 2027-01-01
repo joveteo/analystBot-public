@@ -77,14 +77,12 @@ class FridayAndTimezoneTests(unittest.TestCase):
         self.assertEqual(most_recent_friday(date(2026, 10, 5)), date(2026, 10, 2))
         self.assertEqual(most_recent_friday(date(2026, 10, 3)), date(2026, 10, 2))
 
-    def test_resolve_run_timezone_falls_back_to_utc(self) -> None:
+    def test_run_timezone_defaults_to_utc(self) -> None:
         settings = Settings(_loaded=True)
         settings.rrg_run_timezone = None
         self.assertEqual(resolve_run_timezone(settings), UTC)
         settings.rrg_run_timezone = "America/New_York"
         self.assertEqual(str(resolve_run_timezone(settings)), "America/New_York")
-        settings.rrg_run_timezone = "Not/AZone"
-        self.assertEqual(resolve_run_timezone(settings), UTC)
 
 
 class RrgStateTests(unittest.TestCase):
@@ -172,13 +170,29 @@ class WeeklyFrameTests(unittest.TestCase):
 
 
 class WeeklyDecisionTests(unittest.TestCase):
-    def test_weekday_is_not_saturday(self) -> None:
-        settings = Settings(_loaded=True)
-        now = datetime(2026, 10, 5, 12, 0, tzinfo=UTC)
-        self.assertEqual(
-            evaluate_weekly_decision(settings, _weekly_frame("2026-10-02"), now).action,
-            "not_saturday",
-        )
+    def test_a_finished_week_is_due_on_any_later_day(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            settings = _settings(temp_dir)
+            for day in (3, 5, 9):
+                with self.subTest(day=day):
+                    now = datetime(2026, 10, day, 22, 30, tzinfo=UTC)
+                    self.assertEqual(
+                        evaluate_weekly_decision(
+                            settings, _weekly_frame("2026-10-02"), now
+                        ),
+                        WeeklyDecision("due", date(2026, 10, 2)),
+                    )
+
+    def test_a_week_is_not_due_before_it_has_ended(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            settings = _settings(temp_dir)
+            now = datetime(2026, 10, 2, 22, 30, tzinfo=UTC)
+            self.assertEqual(
+                evaluate_weekly_decision(
+                    settings, _weekly_frame("2026-10-02"), now
+                ).action,
+                "not_ready",
+            )
 
     def test_missing_benchmark_is_no_data(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -272,7 +286,7 @@ class RrgRunTests(unittest.TestCase):
                 ),
                 patch(
                     "analystbot.services.rrg_charts.evaluate_weekly_decision",
-                    return_value=WeeklyDecision("not_saturday"),
+                    return_value=WeeklyDecision("not_ready"),
                 ),
             ):
                 conn = MagicMock()

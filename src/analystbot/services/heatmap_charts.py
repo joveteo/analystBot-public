@@ -160,10 +160,6 @@ COMPANY_GROUPS: dict[str, tuple[str, str]] = {
     "XOM": ("Energy", "Oil & Gas Integrated"),
 }
 
-COMPANY_SECTORS: dict[str, str] = {
-    symbol: sector for symbol, (sector, _) in COMPANY_GROUPS.items()
-}
-
 HEATMAP_OUTPUT_DIRNAME = "chart_graphs"
 HEATMAP_OUTPUT_FILENAME = "market_heatmap_top100_d1.png"
 HEATMAP_SUMMARY_FILENAME = "market_heatmap_top100_d1.json"
@@ -464,7 +460,11 @@ def build_heatmap_tiles(
                 date_ts=date_ts,
             )
         )
-    return tiles
+    newest = max((tile.date_ts for tile in tiles), default=0)
+    stale = [tile.symbol for tile in tiles if tile.date_ts != newest]
+    if stale:
+        logger.warning("Skipping older sessions: %s", ", ".join(stale))
+    return [tile for tile in tiles if tile.date_ts == newest]
 
 
 def summarize_tiles(

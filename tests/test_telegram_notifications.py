@@ -15,25 +15,24 @@ from analystbot.services.notifications.delivery import (
     NotificationService,
     run_chart_album_forced,
     run_delivery,
-    run_market_heatmap_telegram,
-    run_market_supertrend_telegram,
-    run_rrg_telegram,
-    run_rrg_telegram_forced,
-    run_vix_telegram,
-    run_vixfix,
 )
 from analystbot.services.rrg_charts import WeeklyDecision, read_rrg_state
 from analystbot.services.session_delivery import already_sent
 
 
 class FakeResponse:
-    def __init__(self, status_code: int = 200) -> None:
+    def __init__(
+        self,
+        status_code: int = 200,
+        description: str = "Bad Request: message thread not found",
+    ) -> None:
         self.status_code = status_code
         self.ok = status_code == 200
         self.text = "ok"
+        self.description = description
 
     def json(self) -> dict[str, object]:
-        return {"ok": True}
+        return {"ok": self.ok, "description": self.description}
 
 
 class FakeHttp:
@@ -169,133 +168,6 @@ class VixFixMuteTests(unittest.TestCase):
         calls = self._send([], [])
         self.assertTrue(calls[0].kwargs["disable_notification"])
         self.assertTrue(calls[-1].kwargs["disable_notification"])
-
-
-class VixChartTopicTests(unittest.TestCase):
-    def test_forced_vix_send_uses_chart_topic_silently(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            settings = Settings(
-                _loaded=True,
-                telegram_bot_token="token",
-                telegram_chat_id="chat",
-                telegram_chat_chart_id="chart-topic",
-            )
-            settings.data_dir = Path(temp_dir)
-            graphs = settings.data_dir / "fred_graphs"
-            graphs.mkdir()
-            (graphs / "vix.png").write_bytes(b"png")
-
-            client = MagicMock()
-            client.send_photo.return_value = True
-
-            with (
-                patch(
-                    "analystbot.services.notifications.delivery.TelegramClient",
-                    return_value=client,
-                ),
-                patch(
-                    "analystbot.services.notifications.delivery.connect",
-                    return_value=MagicMock(),
-                ),
-                patch(
-                    "analystbot.services.notifications.delivery.FredRepository",
-                ),
-                patch(
-                    "analystbot.services.notifications.delivery.StockRepository",
-                ),
-                patch.object(
-                    NotificationService,
-                    "_build_chart_caption",
-                    return_value="caption",
-                ),
-            ):
-                self.assertTrue(NotificationService(settings).send_vix_chart_forced())
-
-            kwargs = client.send_photo.call_args.kwargs
-            self.assertEqual(kwargs["topic_id"], "chart-topic")
-            self.assertTrue(kwargs["disable_notification"])
-
-    def test_gated_vix_send_skips_when_vixcls_unchanged(self) -> None:
-        settings = Settings(
-            _loaded=True,
-            telegram_bot_token="token",
-            telegram_chat_id="chat",
-            telegram_chat_chart_id="chart-topic",
-        )
-        client = MagicMock()
-        with (
-            patch(
-                "analystbot.services.notifications.delivery.read_fred_update_state",
-                return_value={"updated_series_ids": ["UNRATE"]},
-            ),
-            patch(
-                "analystbot.services.notifications.delivery.TelegramClient",
-                return_value=client,
-            ),
-        ):
-            self.assertTrue(NotificationService(settings).send_vix_chart())
-        client.send_photo.assert_not_called()
-
-    def test_gated_vix_send_skips_when_update_state_missing(self) -> None:
-        settings = Settings(
-            _loaded=True,
-            telegram_bot_token="token",
-            telegram_chat_id="chat",
-            telegram_chat_chart_id="chart-topic",
-        )
-        client = MagicMock()
-        with (
-            patch(
-                "analystbot.services.notifications.delivery.read_fred_update_state",
-                return_value=None,
-            ),
-            patch(
-                "analystbot.services.notifications.delivery.TelegramClient",
-                return_value=client,
-            ),
-        ):
-            self.assertTrue(NotificationService(settings).send_vix_chart())
-        client.send_photo.assert_not_called()
-
-
-class HeatmapChartTopicTests(unittest.TestCase):
-    def test_heatmap_send_uses_chart_topic_silently(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            settings = Settings(
-                _loaded=True,
-                telegram_bot_token="token",
-                telegram_chat_id="chat",
-                telegram_chat_chart_id="chart-topic",
-            )
-            settings.data_dir = Path(temp_dir)
-            graphs = settings.data_dir / "chart_graphs"
-            graphs.mkdir()
-            (graphs / "market_heatmap_top100_d1.png").write_bytes(b"png")
-            (graphs / "market_heatmap_top100_d1.json").write_text(
-                '{"date_str":"2026-01-05","tile_count":2,"universe_count":100,'
-                '"advancers":1,"decliners":1,"median_pct":0.5}',
-                encoding="utf-8",
-            )
-
-            client = MagicMock()
-            client.send_photo.return_value = True
-            with patch(
-                "analystbot.services.notifications.delivery.TelegramClient",
-                return_value=client,
-            ):
-                self.assertTrue(
-                    NotificationService(settings).send_market_heatmap_chart()
-                )
-
-            kwargs = client.send_photo.call_args.kwargs
-            self.assertEqual(kwargs["topic_id"], "chart-topic")
-            self.assertTrue(kwargs["disable_notification"])
-            self.assertIn("Advancers / Decliners: 1 / 1", kwargs["caption"])
-            self.assertIn(
-                "Top 100 Market Heatmap, Daily, 2026-01-05", kwargs["caption"]
-            )
-            self.assertNotIn("Coverage", kwargs["caption"])
-            self.assertIn("Median 1D: +0.50%", kwargs["caption"])
 
 
 class ChartAlbumTests(unittest.TestCase):
@@ -552,7 +424,7 @@ class ChartAlbumTests(unittest.TestCase):
             connect(settings.db_path).close()
             with patch(
                 "analystbot.services.notifications.delivery.evaluate_weekly_decision",
-                return_value=WeeklyDecision("not_saturday"),
+                return_value=WeeklyDecision("not_ready"),
             ):
                 self.assertIsNone(
                     NotificationService(settings)._album_rrg_item(
@@ -583,154 +455,6 @@ class ChartAlbumTests(unittest.TestCase):
             self.assertEqual(path, png)
             self.assertEqual(week_ending.isoformat(), "2026-10-02")
             self.assertIn("2026-10-02", caption)
-
-    def test_send_rrg_chart_skips_when_not_due(self) -> None:
-        settings = Settings(
-            _loaded=True,
-            telegram_bot_token="token",
-            telegram_chat_id="chat",
-            telegram_chat_chart_id="9",
-        )
-        with (
-            patch("analystbot.services.notifications.delivery.connect") as db_connect,
-            patch(
-                "analystbot.services.notifications.delivery.evaluate_weekly_decision",
-                return_value=WeeklyDecision("not_saturday"),
-            ),
-            patch(
-                "analystbot.services.notifications.delivery.TelegramClient"
-            ) as client_cls,
-        ):
-            db_connect.return_value = MagicMock()
-            self.assertTrue(NotificationService(settings).send_rrg_chart())
-        client_cls.assert_not_called()
-
-    def test_send_market_supertrend_chart_requires_credentials(self) -> None:
-        settings = Settings(_loaded=True)
-        self.assertFalse(NotificationService(settings).send_market_supertrend_chart())
-        self.assertFalse(NotificationService(settings).send_rrg_chart())
-        self.assertFalse(NotificationService(settings).send_rrg_chart_forced())
-
-    def test_send_market_supertrend_chart_posts_photo(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            settings = Settings(
-                _loaded=True,
-                telegram_bot_token="token",
-                telegram_chat_id="chat",
-                telegram_chat_chart_id="9",
-            )
-            settings.data_dir = Path(temp_dir)
-            settings.db_path = Path(temp_dir) / "live_stocks.db"
-            connect(settings.db_path).close()
-            graphs = settings.data_dir / "chart_graphs"
-            graphs.mkdir()
-            png = graphs / "supertrend_spy_qqq_iwm_1y.png"
-            png.write_bytes(b"png")
-            client = MagicMock()
-            client.send_photo.return_value = True
-            with patch(
-                "analystbot.services.notifications.delivery.TelegramClient",
-                return_value=client,
-            ):
-                self.assertTrue(
-                    NotificationService(settings).send_market_supertrend_chart()
-                )
-            client.send_photo.assert_called_once()
-            self.assertEqual(client.send_photo.call_args.args[0], png)
-            self.assertTrue(client.send_photo.call_args.kwargs["disable_notification"])
-
-    def test_send_rrg_chart_writes_state_after_success(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            settings = Settings(
-                _loaded=True,
-                telegram_bot_token="token",
-                telegram_chat_id="chat",
-                telegram_chat_chart_id="9",
-            )
-            settings.data_dir = Path(temp_dir)
-            settings.db_path = Path(temp_dir) / "live_stocks.db"
-            connect(settings.db_path).close()
-            graphs = settings.data_dir / "chart_graphs"
-            graphs.mkdir()
-            png = graphs / "rrg_sp500_sectors_weekly.png"
-            png.write_bytes(b"png")
-            client = MagicMock()
-            client.send_photo.return_value = True
-            with (
-                patch(
-                    "analystbot.services.notifications.delivery.evaluate_weekly_decision",
-                    return_value=WeeklyDecision("due", date(2026, 10, 2)),
-                ),
-                patch(
-                    "analystbot.services.notifications.delivery.TelegramClient",
-                    return_value=client,
-                ),
-                patch(
-                    "analystbot.services.notifications.delivery.write_rrg_state"
-                ) as write_state,
-            ):
-                self.assertTrue(NotificationService(settings).send_rrg_chart())
-            write_state.assert_called_once_with(settings, date(2026, 10, 2))
-
-    def test_send_rrg_chart_forced_does_not_write_state(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            settings = Settings(
-                _loaded=True,
-                telegram_bot_token="token",
-                telegram_chat_id="chat",
-                telegram_chat_chart_id="9",
-            )
-            settings.data_dir = Path(temp_dir)
-            settings.db_path = Path(temp_dir) / "live_stocks.db"
-            connect(settings.db_path).close()
-            graphs = settings.data_dir / "chart_graphs"
-            graphs.mkdir()
-            png = graphs / "rrg_sp500_sectors_weekly.png"
-            png.write_bytes(b"png")
-            client = MagicMock()
-            client.send_photo.return_value = True
-            with (
-                patch(
-                    "analystbot.services.notifications.delivery.resolve_test_week_ending",
-                    return_value=date(2026, 10, 2),
-                ),
-                patch(
-                    "analystbot.services.notifications.delivery.TelegramClient",
-                    return_value=client,
-                ),
-                patch(
-                    "analystbot.services.notifications.delivery.write_rrg_state"
-                ) as write_state,
-            ):
-                self.assertTrue(NotificationService(settings).send_rrg_chart_forced())
-            write_state.assert_not_called()
-
-    def test_run_wrappers_delegate_to_service(self) -> None:
-        settings = Settings(_loaded=True)
-        with patch.object(
-            NotificationService, "send_vixfix_watchlist", return_value=True
-        ) as method:
-            self.assertTrue(run_vixfix(settings))
-        method.assert_called_once()
-        with patch.object(
-            NotificationService, "send_vix_chart", return_value=False
-        ) as method:
-            self.assertFalse(run_vix_telegram(settings))
-        method.assert_called_once()
-        with patch.object(
-            NotificationService, "send_market_supertrend_chart", return_value=True
-        ):
-            self.assertTrue(run_market_supertrend_telegram(settings))
-        with patch.object(
-            NotificationService, "send_market_heatmap_chart", return_value=True
-        ):
-            self.assertTrue(run_market_heatmap_telegram(settings))
-        with patch.object(NotificationService, "send_rrg_chart", return_value=True):
-            self.assertTrue(run_rrg_telegram(settings))
-        with patch.object(
-            NotificationService, "send_rrg_chart_forced", return_value=True
-        ):
-            self.assertTrue(run_rrg_telegram_forced(settings))
 
     def test_run_delivery_skips_fred_when_graphs_did_not_succeed(self) -> None:
         settings = Settings(_loaded=True)

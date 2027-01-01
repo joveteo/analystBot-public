@@ -54,7 +54,7 @@ def write_fred_update_state(
     state_path.write_text(json.dumps(payload, indent=2))
 
 
-def read_fred_update_state(settings: Settings) -> dict[str, Any] | None:
+def _read_state_file(settings: Settings) -> dict[str, Any] | None:
     state_path = get_fred_update_state_path(settings)
     if not state_path.exists():
         return None
@@ -82,6 +82,40 @@ def read_fred_update_state(settings: Settings) -> dict[str, Any] | None:
         str(series_id) for series_id in processed_series_ids
     ]
     return data
+
+
+def read_fred_update_state(settings: Settings) -> dict[str, Any] | None:
+    state = _read_state_file(settings)
+    pending: list[str] = []
+    if settings.db_path.exists():
+        conn = connect(settings.db_path)
+        try:
+            pending = FredRepository(conn).get_pending_series_ids()
+        finally:
+            conn.close()
+    if not pending:
+        return state
+    state = state or {"updated_series_ids": [], "processed_series_ids": []}
+    state["updated_series_ids"] = list(
+        dict.fromkeys([*state["updated_series_ids"], *pending])
+    )
+    return state
+
+
+def mark_fred_updates_sent(settings: Settings, series_ids: list[str]) -> None:
+    conn = connect(settings.db_path)
+    try:
+        FredRepository(conn).clear_pending(series_ids)
+    finally:
+        conn.close()
+    state = _read_state_file(settings)
+    if state is not None:
+        sent = set(series_ids)
+        write_fred_update_state(
+            settings,
+            [sid for sid in state["updated_series_ids"] if sid not in sent],
+            state["processed_series_ids"],
+        )
 
 
 def get_fred_release_ids_path(settings: Settings):
@@ -229,10 +263,13 @@ class FredDataService:
         self.config = FredConfig()
 
     def update_series(
-        self, series_config: FredSeriesConfig, client: FredClient, repo: FredRepository
+        self,
+        series_config: FredSeriesConfig,
+        client: FredClient,
+        repo: FredRepository,
+        force_full: bool = False,
     ) -> tuple[int, int, int, int]:
         series_id = series_config.series_id
-        is_monthly = series_config.frequency == "m"
 
         logger.info(f"Updating {series_id} ({series_config.description})")
 
@@ -244,7 +281,7 @@ class FredDataService:
             get_date_years_ago(self.config.HISTORY_YEARS),
             series_config.frequency,
         )
-        if series_config.frequency in {"d", "w"} and latest:
+        if series_config.frequency in {"d", "w"} and latest and not force_full:
             latest_date = latest[0]
             if latest_date > observation_start:
                 observation_start = latest_date
@@ -278,38 +315,28 @@ class FredDataService:
 
         fetched = len(observations)
 
-        if is_monthly:
-            existing_data = repo.get_observations_since(series_id, observation_start)
+        if force_full:
+            deleted = repo.delete_series(series_id)
+            logger.info("%s: rebuild deleted %s stored rows", series_id, deleted)
+        existing_data = repo.get_observations_since(series_id, observation_start)
 
-            inserted, unchanged, skipped = repo.upsert_only_changed(
-                series_id=series_id,
-                observations=observations,
-                frequency=series_config.frequency,
-                units=series_config.units,
-                existing_data=existing_data,
-            )
+        # A rebuild writes every row again; only a new latest value is news.
+        inserted, unchanged, skipped = repo.upsert_only_changed(
+            series_id=series_id,
+            observations=observations,
+            frequency=series_config.frequency,
+            units=series_config.units,
+            existing_data=existing_data,
+            mark_pending=not force_full,
+        )
+        if force_full and repo.get_latest_observation(series_id) != latest:
+            repo.add_pending(series_id)
 
-            logger.info(
-                f"{series_id}: fetched={fetched}, inserted={inserted}, "
-                f"unchanged={unchanged}, skipped={skipped}"
-            )
-            return fetched, inserted, unchanged, skipped
-        else:
-            existing_data = repo.get_observations_since(series_id, observation_start)
-
-            inserted, unchanged, skipped = repo.upsert_only_changed(
-                series_id=series_id,
-                observations=observations,
-                frequency=series_config.frequency,
-                units=series_config.units,
-                existing_data=existing_data,
-            )
-
-            logger.info(
-                f"{series_id}: fetched={fetched}, inserted={inserted}, "
-                f"unchanged={unchanged}, skipped={skipped}"
-            )
-            return fetched, inserted, unchanged, skipped
+        logger.info(
+            f"{series_id}: fetched={fetched}, inserted={inserted}, "
+            f"unchanged={unchanged}, skipped={skipped}"
+        )
+        return fetched, inserted, unchanged, skipped
 
 
 def run(
@@ -351,19 +378,10 @@ def run(
         updated_series_ids = []
 
         try:
-            if force_full:
-                for series_config in target_series:
-                    deleted = repo.delete_series(series_config.series_id)
-                    logger.info(
-                        "%s: rebuild deleted %s stored observations",
-                        series_config.series_id,
-                        deleted,
-                    )
-
             for series_config in target_series:
                 try:
                     fetched, inserted, unchanged, skipped = service.update_series(
-                        series_config, client, repo
+                        series_config, client, repo, force_full
                     )
                     total_fetched += fetched
                     total_inserted += inserted

@@ -1,5 +1,4 @@
 import json
-from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
@@ -65,6 +64,13 @@ class TelegramClient:
         except Exception:
             return str(response.text)
 
+    @classmethod
+    def _is_topic_error(cls, response) -> bool:
+        if response.status_code != 400:
+            return False
+        error = cls._extract_error(response).lower()
+        return any(word in error for word in ("thread", "topic", "forum"))
+
     def send_message(
         self,
         text: str,
@@ -105,8 +111,8 @@ class TelegramClient:
             error_desc = self._extract_error(response)
             logger.error(f"Telegram error ({response.status_code}): {error_desc}")
 
-        if topic_id and response.status_code == 400:
-            logger.warning("Retrying without topic_id after Bad Request")
+        if topic_id and self._is_topic_error(response):
+            logger.warning("Retrying without topic_id: Telegram refused the topic")
             return self.send_message(
                 text=text,
                 topic_id=None,
@@ -141,13 +147,13 @@ class TelegramClient:
         if topic_id:
             form_data["message_thread_id"] = topic_id
 
+        # Bytes, not an open file: a retry would find the file read to its end.
         try:
-            with open(photo_path, "rb") as photo_file:
-                files = {"photo": photo_file}
-                response = self._http.post(url, data=form_data, files=files)
+            files = {"photo": (photo_path.name, photo_path.read_bytes())}
         except OSError as e:
             logger.error(f"Failed to read photo file {photo_path}: {e}")
             return False
+        response = self._http.post(url, data=form_data, files=files)
 
         if response is None:
             logger.error("Failed to send photo: no response from server")
@@ -169,7 +175,7 @@ class TelegramClient:
             error = self._extract_error(response)
             logger.error(f"Failed to send photo ({response.status_code}): {error}")
 
-        if topic_id and response.status_code == 400:
+        if topic_id and self._is_topic_error(response):
             logger.warning("Retrying photo without topic_id")
             return self.send_photo(
                 photo_path=photo_path,
@@ -201,33 +207,32 @@ class TelegramClient:
 
         url = f"{self.base_url}/sendMediaGroup"
         media: list[dict[str, str]] = []
-        files: dict[str, object] = {}
+        files: dict[str, tuple[str, bytes]] = {}
         try:
-            with ExitStack() as stack:
-                for index, (photo_path, caption) in enumerate(items):
-                    key = f"photo{index}"
-                    files[key] = stack.enter_context(photo_path.open("rb"))
-                    media.append(
-                        {
-                            "type": "photo",
-                            "media": f"attach://{key}",
-                            "caption": caption[: self.config.MAX_CAPTION_LENGTH],
-                            "parse_mode": self.config.DEFAULT_PARSE_MODE,
-                        }
-                    )
-
-                form_data = {
-                    "chat_id": chat_id or self.chat_id,
-                    "media": json.dumps(media),
-                    "disable_notification": "true" if disable_notification else "false",
-                }
-                if topic_id:
-                    form_data["message_thread_id"] = topic_id
-
-                response = self._http.post(url, data=form_data, files=files)
+            for index, (photo_path, caption) in enumerate(items):
+                key = f"photo{index}"
+                files[key] = (photo_path.name, photo_path.read_bytes())
+                media.append(
+                    {
+                        "type": "photo",
+                        "media": f"attach://{key}",
+                        "caption": caption[: self.config.MAX_CAPTION_LENGTH],
+                        "parse_mode": self.config.DEFAULT_PARSE_MODE,
+                    }
+                )
         except OSError as e:
             logger.error("Failed to read album photos: %s", e)
             return False
+
+        form_data = {
+            "chat_id": chat_id or self.chat_id,
+            "media": json.dumps(media),
+            "disable_notification": "true" if disable_notification else "false",
+        }
+        if topic_id:
+            form_data["message_thread_id"] = topic_id
+
+        response = self._http.post(url, data=form_data, files=files)
 
         if response is None:
             logger.error("Failed to send album: no response from server")
@@ -249,7 +254,7 @@ class TelegramClient:
             error = self._extract_error(response)
             logger.error("Failed to send album (%s): %s", response.status_code, error)
 
-        if topic_id and response.status_code == 400:
+        if topic_id and self._is_topic_error(response):
             logger.warning("Retrying album without topic_id")
             return self.send_media_group(
                 items=items,

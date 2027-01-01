@@ -1,6 +1,4 @@
 import sqlite3
-from collections.abc import Generator
-from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -97,20 +95,3 @@ def connect(
         ensure_schema_version(conn)
 
     return conn
-
-
-@contextmanager
-def connection(
-    db_path: Path,
-    *,
-    timeout: float = 30.0,
-    pragmas: bool = True,
-    schema_version: bool = True,
-) -> Generator[sqlite3.Connection, None, None]:
-    conn = connect(
-        db_path, timeout=timeout, pragmas=pragmas, schema_version=schema_version
-    )
-    try:
-        yield conn
-    finally:
-        conn.close()

@@ -1,5 +1,5 @@
 import calendar
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Optional
 
@@ -23,12 +23,6 @@ class FredConfig:
     RATE_LIMIT_DELAY: float = 0.5
     MAX_RETRIES: int = 3
     HISTORY_YEARS: int = 10
-    DEFAULT_HEADERS: dict[str, str] = field(
-        default_factory=lambda: {
-            "User-Agent": "analystbot-fred/2.0",
-            "Accept": "application/json",
-        }
-    )
 
 
 @dataclass
@@ -154,7 +148,6 @@ class FredClient:
             jitter=0.1,
             timeout=(10, 30),
             rate_limit_delay=self.config.RATE_LIMIT_DELAY,
-            default_headers=self.config.DEFAULT_HEADERS,
         )
         self._http = HttpClient(policy=policy, session=session)
 

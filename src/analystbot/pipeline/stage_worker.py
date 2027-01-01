@@ -56,10 +56,6 @@ def _load_handler(worker_id: str) -> Callable[..., bool]:
     return cast(Callable[..., bool], getattr(module, attr))
 
 
-def _build_handlers() -> dict[str, Callable[..., bool]]:
-    return {worker_id: _load_handler(worker_id) for worker_id in _HANDLERS}
-
-
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if not args:

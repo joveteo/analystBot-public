@@ -113,7 +113,6 @@ class ChartingService:
     def __init__(self, settings: Settings):
         self.settings = settings
         self.output_dir = settings.data_dir / "fred_graphs"
-        self.recessions_path = settings.data_dir / "recessions.json"
         self.config = ChartConfig()
 
     def generate_chart(

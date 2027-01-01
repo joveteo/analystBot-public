@@ -144,7 +144,7 @@ class FredDataRunTests(unittest.TestCase):
             assert state is not None
             self.assertEqual(state["updated_series_ids"], [])
 
-    def test_force_full_deletes_then_updates(self) -> None:
+    def test_force_full_is_passed_on(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             settings = _settings(temp_dir)
             settings.fred_api_key = "key"
@@ -153,7 +153,6 @@ class FredDataRunTests(unittest.TestCase):
                 FredSeriesConfig("PAYEMS", "m", "Thousands", "Payrolls"),
             ]
             repo = MagicMock()
-            repo.delete_series.return_value = 3
             client = MagicMock()
             with (
                 patch("analystbot.services.fred_data.SessionManager.get_session"),
@@ -166,12 +165,12 @@ class FredDataRunTests(unittest.TestCase):
                     FredDataService,
                     "update_series",
                     side_effect=[(5, 2, 0, 0), (0, 0, 0, 0)],
-                ),
+                ) as update,
                 patch("analystbot.services.fred_data.refresh_fred_release_calendar"),
             ):
                 connect.return_value = MagicMock()
                 self.assertFalse(run(settings, series=series, force_full=True))
-            self.assertEqual(repo.delete_series.call_count, 2)
+            self.assertTrue(all(call.args[-1] is True for call in update.mock_calls))
             state = read_fred_update_state(settings)
             assert state is not None
             self.assertEqual(state["updated_series_ids"], ["UNRATE"])

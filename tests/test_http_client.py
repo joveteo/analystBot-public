@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 import requests
+from urllib3.exceptions import MaxRetryError, NewConnectionError
 
 from analystbot.api.http_client import (
     HttpClient,
@@ -266,20 +267,22 @@ class PostRequestTests(unittest.TestCase):
 
         session.post.assert_called_once()
 
-    def test_server_error_retries_and_can_recover(self) -> None:
+    def test_server_error_is_not_sent_again(self) -> None:
+        for status in (500, 502, 504):
+            with self.subTest(status=status):
+                session = MagicMock(spec=requests.Session)
+                failed = _response(status)
+                session.post.return_value = failed
+                client = HttpClient(policy=_policy(), session=session)
+                self.assertIs(client.post("https://example.test"), failed)
+                session.post.assert_called_once()
+
+    def test_dropped_connection_is_not_sent_again(self) -> None:
         session = MagicMock(spec=requests.Session)
-        success = _response(200)
-        session.post.side_effect = [_response(500), success]
+        session.post.side_effect = requests.ConnectionError("reset by peer")
         client = HttpClient(policy=_policy(), session=session)
-
-        with (
-            patch.object(client, "_apply_rate_limit"),
-            patch.object(client, "_handle_retry", return_value=0),
-            patch("analystbot.api.http_client.time.sleep"),
-        ):
-            self.assertIs(client.post("https://example.test"), success)
-
-        self.assertEqual(session.post.call_count, 2)
+        self.assertIsNone(client.post("https://example.test"))
+        session.post.assert_called_once()
 
     def test_rate_limit_retries_using_retry_after(self) -> None:
         session = MagicMock(spec=requests.Session)
@@ -312,9 +315,13 @@ class PostRequestTests(unittest.TestCase):
         session.post.assert_called_once()
         sleep.assert_not_called()
 
-    def test_connection_errors_exhaust_retries(self) -> None:
+    def test_requests_that_never_connected_are_retried(self) -> None:
         session = MagicMock(spec=requests.Session)
-        session.post.side_effect = requests.ConnectionError("offline")
+        refused = NewConnectionError(MagicMock(), "refused")
+        session.post.side_effect = [
+            requests.ConnectionError(MaxRetryError(MagicMock(), "/", refused)),
+            requests.ConnectTimeout("slow"),
+        ]
         client = HttpClient(policy=_policy(max_retries=2), session=session)
 
         with (

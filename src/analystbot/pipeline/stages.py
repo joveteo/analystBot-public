@@ -69,7 +69,7 @@ def build_default_stages() -> list[StageConfig]:
         ),
         StageConfig(
             name="Sector RRG Chart",
-            description="Generate the weekly S&P 500 sector RRG chart (Saturdays)",
+            description="Generate the weekly S&P 500 sector RRG chart once a week",
             run_fn=rrg_charts.run,
             critical=False,
         ),
@@ -85,8 +85,9 @@ def build_default_stages() -> list[StageConfig]:
             name="Telegram Delivery",
             description="Send VixFix, FRED album, and chart-topic album to Telegram",
             run_fn=notifications.run_delivery,
-            critical=False,
+            critical=True,
             timeout_seconds=300,
+            validation_stage="telegram",
             worker_id="notifications_delivery",
             inject_succeeded_stages=True,
         ),
@@ -106,7 +107,7 @@ def build_rebuild_stages(symbols: list[str] | None) -> list[StageConfig]:
         )
     else:
         market_description = (
-            "Force full 365-day OHLCV/VWAP refresh from tastytrade DXLink candles"
+            "Force full OHLCV/VWAP refresh from tastytrade DXLink candles"
         )
         indicator_description = "Calculate VixFix BTD/STR indicators for all symbols"
 

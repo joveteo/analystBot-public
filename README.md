@@ -6,9 +6,9 @@ A Python bot that collects daily market and economic data, calculates technical 
 
 ## Features
 
-- **[Williams VixFix](https://github.com/joveteo/trading-view-scripts/blob/main/Larry%20Williams%20VixFix/README.md) signals**: daily buy and sell watchlists for a universe of major ETFs and the top 100 U.S. companies by market cap
+- **[Williams VixFix](https://github.com/joveteo/trading-view-scripts/blob/main/Larry%20Williams%20VixFix/README.md) signals**: daily buy and sell watchlists for a universe of major ETFs and the 100 largest U.S. companies by market cap (a fixed list from September 2026, in `services/market_data.py`)
 - **[Supertrend](https://github.com/joveteo/trading-view-scripts/blob/main/custom/Custom%20Supertrend/README.md) chart**: SPY, QQQ, and IWM on one image
-- **Market heatmap**: top 100 companies grouped by GICS sector and industry, sized by market cap and coloured by 1-day change
+- **Market heatmap**: the same 100 companies grouped by GICS sector and industry, sized by market cap and coloured by 1-day change
 - **Sector rotation (RRG)**: weekly Relative Rotation Graph of the 11 SPDR sector ETFs against SPY
 - **Economic charts from FRED**: GDP, consumer spending, CPI and PCE inflation, payrolls, unemployment, housing starts, Treasury yields, financial stress, and VIX, with recession shading
 - **Telegram delivery**: messages and albums routed to separate forum topics, sent only when new data is available
@@ -43,6 +43,7 @@ python3 -m venv venv
 source venv/bin/activate
 pip install -c constraints.txt .
 cp .env.example .env
+chmod 600 .env
 ```
 
 ## Configuration
@@ -55,14 +56,24 @@ Fill in `.env`:
 | `TASTYTRADE_REFRESH_TOKEN` | Yes | tastytrade OAuth refresh token |
 | `TASTYTRADE_CLIENT_ID` | No | tastytrade OAuth client ID |
 | `TASTYTRADE_ENV` | No | `production` (default) or `sandbox` |
-| `TASTYTRADE_USER_AGENT` | No | User-Agent in `product/version` form; defaults to `analystbot/5.3` |
+| `TASTYTRADE_USER_AGENT` | No | User-Agent in `product/version` form; defaults to `analystbot/5.4` |
 | `TELEGRAM_BOT_TOKEN` | Yes | Telegram bot token |
 | `TELEGRAM_CHAT_ID` | Yes | Telegram group chat ID |
 | `TELEGRAM_CHAT_VIXFIX_ID` | Yes | Topic ID for VixFix watchlists |
 | `TELEGRAM_CHAT_CHART_ID` | No | Topic ID for Supertrend, heatmap, RRG, and VIX charts |
 | `TELEGRAM_CHAT_FRED_ID` | No | Topic ID for economic charts |
 | `FRED_API_KEY` | No | FRED API key; economic stages are skipped without it |
-| `RRG_RUN_TIMEZONE` | No | IANA timezone for the weekly RRG schedule (default `UTC`) |
+| `RRG_RUN_TIMEZONE` | No | IANA timezone that decides when a week has ended for the weekly RRG chart (default `UTC`) |
+
+A missing required variable or an unknown value stops the run before anything is fetched. Without an optional topic ID, its charts are skipped.
+
+These can be set in the environment, not in `.env`:
+
+| Variable | Description |
+| --- | --- |
+| `APP_ENV_FILE` | Path of the settings file to read instead of `.env` |
+| `ANALYSTBOT_ROOT` | Folder that holds `.env`, `data/` and `logs/` (default: the checkout) |
+| `ANALYSTBOT_LOG_TO_FILE` | `0` turns the daily log files off |
 
 **tastytrade OAuth**
 
@@ -88,29 +99,31 @@ If you do not have a tastytrade account, [Massive](https://massive.com) (formerl
 python -m analystbot
 ```
 
-Runtime data is stored in `data/` and logs in `logs/`.
+Runtime data is stored in `data/` and logs in `logs/`, where files older than 180 days are deleted. The exit code is 1 when market data could not be updated or a message could not be delivered, so cron or a monitor can notice.
 
-The first run sends every economic chart. After that, each chart is sent only when FRED publishes new data for that series.
+The first run sends every economic chart. After that, each chart is sent only when FRED publishes new data for that series. A chart that could not be sent is sent by a later run. The RRG chart is sent once a week, on the first run after the week has ended.
 
 ### Options
 
 | Command | Description |
 | --- | --- |
 | `python -m analystbot` | Run the full pipeline |
-| `python -m analystbot --rebuild` | Rebuild the database from scratch without sending messages |
+| `python -m analystbot --rebuild` | Fetch the full price history (one year, two for the RRG symbols) and FRED data again, without sending messages |
 | `python -m analystbot --rebuild --symbols AAPL,MSFT` | Rebuild only the given symbols |
-| `--supertrend`, `--heatmap`, `--rrg`, `--vix` | Generate and send a market chart immediately |
-| `--gdp`, `--real-pce`, `--cpi`, `--pce`, `--nonfarm`, `--unemployment`, `--housing`, `--treasury-10y`, `--yield-spread`, `--stress` | Generate and send an economic chart immediately |
+| `--supertrend`, `--heatmap`, `--rrg`, `--vix` | Generate and send a market chart from the stored data |
+| `--gdp`, `--real-pce`, `--cpi`, `--pce`, `--nonfarm`, `--unemployment`, `--housing`, `--treasury-10y`, `--yield-spread`, `--stress` | Generate and send an economic chart from the stored data |
 
-Chart flags can be combined, for example `python -m analystbot --vix --rrg`.
+Chart flags can be combined, for example `python -m analystbot --vix --rrg`. They do not fetch new prices or FRED data, so run the full pipeline or `--rebuild` once first.
 
 ### Scheduling
 
-Run once per trading day after the U.S. market close, for example with cron:
+Run once per trading day after the U.S. market close (16:00 in New York). Cron uses the time zone of the computer. This line is for one set to UTC; the close is at 20:00 or 21:00 UTC:
 
 ```cron
 30 22 * * 1-5 cd /path/to/analystBot-public && venv/bin/python -m analystbot
 ```
+
+In Tokyo (UTC+9), for example, the same moment is `30 7 * * 2-6`.
 
 ## Development
 

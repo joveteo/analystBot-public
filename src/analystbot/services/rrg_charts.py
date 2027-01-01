@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 import matplotlib
 import pandas as pd
@@ -99,7 +99,6 @@ RRG_OUTPUT_FILENAME = "rrg_sp500_sectors_weekly.png"
 RRG_STATE_FILENAME = "rrg_state.json"
 
 _FRIDAY = 4
-_SATURDAY = 5
 
 
 @dataclass(frozen=True)
@@ -152,11 +151,7 @@ def resolve_run_timezone(settings: Settings) -> tzinfo:
     name = settings.rrg_run_timezone
     if not name:
         return UTC
-    try:
-        return ZoneInfo(name)
-    except (ZoneInfoNotFoundError, ValueError):
-        logger.warning("Invalid RRG_RUN_TIMEZONE %r; falling back to UTC", name)
-        return UTC
+    return ZoneInfo(name)
 
 
 def most_recent_friday(reference: date) -> date:
@@ -281,7 +276,13 @@ class RrgChartService:
 
         sector_tails = self._build_sector_tails(frame, week_ending)
         if not sector_tails:
-            logger.warning("No sector had enough weekly data to plot an RRG tail")
+            logger.warning(
+                "No sector had enough weekly data to plot an RRG tail: it needs %s "
+                "weeks and %s has %s; run --rebuild to fetch more history",
+                self.config.min_weeks_required,
+                benchmark,
+                frame[benchmark].count(),
+            )
             return False
 
         try:
@@ -534,15 +535,13 @@ class RrgChartService:
 def evaluate_weekly_decision(
     settings: Settings, frame: "pd.DataFrame", now: datetime
 ) -> WeeklyDecision:
-    if now.weekday() != _SATURDAY:
-        return WeeklyDecision("not_saturday")
-
     service = RrgChartService(settings)
     latest = service.latest_week_ending(frame)
     if latest is None:
         return WeeklyDecision("no_data")
 
-    expected = most_recent_friday(now.date())
+    # The week that ended before today, so a week missed on Saturday is sent later.
+    expected = most_recent_friday(now.date() - timedelta(days=1))
     if latest != expected:
         return WeeklyDecision("not_ready", latest)
 
