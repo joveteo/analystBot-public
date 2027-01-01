@@ -547,6 +547,11 @@ def run_pipeline(
     settings: Settings,
     stages: list[StageConfig],
 ) -> bool:
+    invalid = settings.invalid_settings()
+    if invalid:
+        logger.error("Invalid settings: %s", "; ".join(invalid))
+        return False
+
     missing: list[str] = []
     seen_missing = set()
     for stage in stages:

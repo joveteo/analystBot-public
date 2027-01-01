@@ -10,7 +10,6 @@ from analystbot.db.date_utils import date_str_to_unix
 from analystbot.services.heatmap_charts import (
     AXES_BOUNDS,
     COMPANY_GROUPS,
-    COMPANY_SECTORS,
     GICS_SECTORS,
     GRAY_RGB,
     GREEN_RGB,
@@ -40,10 +39,11 @@ from analystbot.services.market_data import TOP_100_COMPANIES
 class SectorMapTests(unittest.TestCase):
     def test_company_groups_cover_the_top_100_universe(self) -> None:
         self.assertEqual(set(COMPANY_GROUPS), set(TOP_100_COMPANIES))
-        self.assertEqual(set(COMPANY_SECTORS), set(TOP_100_COMPANIES))
         self.assertIn("GOOGL", COMPANY_GROUPS)
         self.assertNotIn("GOOG", COMPANY_GROUPS)
-        self.assertTrue(set(COMPANY_SECTORS.values()) <= GICS_SECTORS)
+        self.assertTrue(
+            {sector for sector, _ in COMPANY_GROUPS.values()} <= GICS_SECTORS
+        )
         self.assertTrue(
             all(industry.strip() for _, industry in COMPANY_GROUPS.values())
         )
@@ -239,6 +239,16 @@ class TileFilterTests(unittest.TestCase):
         self.assertEqual([tile.symbol for tile in tiles], ["AAPL"])
         self.assertAlmostEqual(tiles[0].pct_1d, 1.0)
         self.assertEqual(tiles[0].industry, "Consumer Electronics")
+
+    def test_drops_tiles_of_an_older_session(self) -> None:
+        group = ("Technology", "Semiconductors")
+        tiles = build_heatmap_tiles(
+            ["AAPL", "NVDA"],
+            groups={"AAPL": group, "NVDA": group},
+            market_caps={"AAPL": 1.0, "NVDA": 1.0},
+            closes={"AAPL": (100.0, 101.0, 1), "NVDA": (10.0, 11.0, 2)},
+        )
+        self.assertEqual([tile.symbol for tile in tiles], ["NVDA"])
 
     def test_latest_two_closes_uses_last_valid_pair(self) -> None:
         rows = [

@@ -258,7 +258,7 @@ class PipelineDependencyTests(unittest.TestCase):
 
 
 class PipelinePreflightTests(unittest.TestCase):
-    def test_missing_telegram_does_not_block_critical_market_data(self) -> None:
+    def test_optional_stage_settings_do_not_block_the_run(self) -> None:
         settings = Settings(_loaded=True)
         settings.tastytrade_client_secret = "secret"
         settings.tastytrade_refresh_token = "refresh"
@@ -271,7 +271,7 @@ class PipelinePreflightTests(unittest.TestCase):
                 validation_stage="market_data",
             ),
             StageConfig(
-                name="Telegram Messaging",
+                name="Optional Messaging",
                 description="send",
                 run_fn=lambda _settings: True,
                 critical=False,
@@ -420,6 +420,8 @@ class PipelineStageWiringTests(unittest.TestCase):
         self.assertNotIn("Market Heatmap Telegram", by_name)
         self.assertNotIn("VIX Telegram", by_name)
         self.assertTrue(by_name["Telegram Delivery"].inject_succeeded_stages)
+        self.assertTrue(by_name["Telegram Delivery"].critical)
+        self.assertEqual(by_name["Telegram Delivery"].validation_stage, "telegram")
         self.assertEqual(
             by_name["Telegram Delivery"].worker_id, "notifications_delivery"
         )

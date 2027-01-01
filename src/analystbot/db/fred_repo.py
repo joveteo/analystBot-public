@@ -39,6 +39,11 @@ class FredRepository:
             CREATE INDEX IF NOT EXISTS idx_fred_data_series_date
             ON fred_data(series_id, observation_date)
         """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS fred_pending_updates (
+                series_id TEXT PRIMARY KEY
+            )
+        """)
         self.conn.commit()
         logger.debug("FRED data table schema validated")
 
@@ -80,6 +85,26 @@ class FredRepository:
         deleted = cursor.rowcount if cursor.rowcount is not None else 0
         logger.info("Deleted %s rows for %s", deleted, series_id)
         return int(deleted)
+
+    def get_pending_series_ids(self) -> list[str]:
+        rows = self.conn.execute(
+            "SELECT series_id FROM fred_pending_updates ORDER BY series_id"
+        )
+        return [row[0] for row in rows]
+
+    def add_pending(self, series_id: str) -> None:
+        with self.conn:
+            self.conn.execute(
+                "INSERT OR IGNORE INTO fred_pending_updates (series_id) VALUES (?)",
+                (series_id,),
+            )
+
+    def clear_pending(self, series_ids: list[str]) -> None:
+        with self.conn:
+            self.conn.executemany(
+                "DELETE FROM fred_pending_updates WHERE series_id = ?",
+                [(series_id,) for series_id in series_ids],
+            )
 
     def get_observations_since(
         self, series_id: str, start_date: str
@@ -187,6 +212,8 @@ class FredRepository:
         frequency: str,
         units: str,
         existing_data: dict[str, float | None],
+        *,
+        mark_pending: bool = False,
     ) -> tuple[int, int, int]:
         if not observations:
             return 0, 0, 0
@@ -231,6 +258,12 @@ class FredRepository:
                 logger.warning(f"Failed to insert {series_id}/{date_str}: {e}")
                 skipped += 1
 
+        # One transaction with the data: a run that stops here cannot forget it.
+        if inserted and mark_pending:
+            cursor.execute(
+                "INSERT OR IGNORE INTO fred_pending_updates (series_id) VALUES (?)",
+                (series_id,),
+            )
         self.conn.commit()
         return inserted, unchanged, skipped
 

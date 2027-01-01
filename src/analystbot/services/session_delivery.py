@@ -13,7 +13,6 @@ from analystbot.db.date_utils import unix_to_date_str
 logger = setup_logger("services.session_delivery")
 
 SESSION_SEND_FILENAME = "morning_send_state.json"
-MARKET_SEND_ITEMS = ("vixfix", "supertrend", "heatmap")
 
 
 def get_session_send_state_path(settings: Settings):

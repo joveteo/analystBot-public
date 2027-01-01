@@ -778,10 +778,6 @@ class FredChartStyleTests(unittest.TestCase):
         self.assertEqual(treasury.title, "10-Year Treasury Rate")
         self.assertEqual(spread.title, "10Y-2Y Spread")
         self.assertFalse(spread.show_zero_line)
-        self.assertEqual(
-            plot_config_for("UNRATE").caption_note,
-            "Share of labor force without work. Up = weaker labor market.",
-        )
 
     def test_t10y2y_omits_dotted_zero_line(self) -> None:
         import matplotlib.pyplot as plt

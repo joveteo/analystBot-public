@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import logging
 import math
 import socket
 import sys
@@ -19,10 +20,14 @@ from tastytrade.dxfeed import Candle
 from tastytrade.metrics import get_market_metrics
 
 from analystbot.api.http_client import calculate_backoff_delay
-from analystbot.core.config import Settings
+from analystbot.core.config import TASTYTRADE_ENVIRONMENTS, Settings
 from analystbot.core.log_config import setup_logger
 from analystbot.core.validation import validate_symbol
-from analystbot.db.date_utils import date_str_to_unix, normalize_daily_unix_timestamp
+from analystbot.db.date_utils import (
+    date_str_to_unix,
+    normalize_daily_unix_timestamp,
+    unix_to_date_str,
+)
 
 logger = setup_logger("api.tastytrade")
 
@@ -191,6 +196,11 @@ class BarRequest:
     to_date: str
 
 
+# The largest gap between high or low and the open or close that is corrected
+# instead of rejected. Restated bars are often a few cents off.
+SMALL_RANGE_MISMATCH = 0.005
+
+
 @dataclass
 class TastytradeConfig:
     CANDLE_BATCH_SIZE: int = 100
@@ -209,7 +219,7 @@ class TastytradeConfig:
     LOOP_SHUTDOWN_TIMEOUT_SECONDS: float = 2.0
     FETCH_DEADLINE_SECONDS: float = 180.0
     WALL_CLOCK_MARGIN_SECONDS: float = 5.0
-    DEFAULT_USER_AGENT: str = "analystbot/5.3"
+    DEFAULT_USER_AGENT: str = "analystbot/5.4"
     EXTENDED_TRADING_HOURS: bool = True
 
     MIN_PRICE: float = 0.001
@@ -401,7 +411,20 @@ def _rest_timeout(config: TastytradeConfig) -> Timeout:
 
 def _is_sandbox_env(env: str | None) -> bool:
     raw = (env or "production").strip().lower()
-    return raw in {"sandbox", "cert", "test"}
+    if raw not in TASTYTRADE_ENVIRONMENTS:
+        raise ValueError("TASTYTRADE_ENV must be production or sandbox")
+    return TASTYTRADE_ENVIRONMENTS[raw] == "sandbox"
+
+
+def _widen_to_open_and_close(bar: dict[str, Any]) -> None:
+    prices = [bar["open"], bar["close"], bar["high"], bar["low"]]
+    if any(price is None or price <= 0 for price in prices):
+        return
+    top, bottom = max(bar["open"], bar["close"]), min(bar["open"], bar["close"])
+    if bar["high"] < top <= bar["high"] * (1 + SMALL_RANGE_MISMATCH):
+        bar["high"] = top
+    if bar["low"] > bottom >= bar["low"] * (1 - SMALL_RANGE_MISMATCH):
+        bar["low"] = bottom
 
 
 def _candle_symbol(ticker: str, interval: str, extended_hours: bool) -> str:
@@ -620,12 +643,16 @@ class TastytradeClient:
             "volume": volume,
             "vwap": vwap,
         }
+        _widen_to_open_and_close(mapped)
         validation = self.validate_bar(mapped)
         if not validation.is_valid:
-            logger.debug(
-                "Invalid candle for %s on %s: %s",
+            # Empty placeholder candles are routine; a rejected price is not.
+            empty = None in (open_px, high_px, low_px, close_px)
+            logger.log(
+                logging.DEBUG if empty else logging.WARNING,
+                "Rejected candle for %s on %s: %s",
                 symbol,
-                mapped["date"],
+                unix_to_date_str(normalize_daily_unix_timestamp(unix_ts)),
                 ", ".join(validation.errors),
             )
             return None

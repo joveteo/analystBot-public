@@ -1,6 +1,6 @@
 [project]
 name = "analystbot"
-version = "5.3.0"
+version = "5.4.0"
 description = "Financial market analysis bot with VixFix methodology"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -20,6 +20,7 @@ dependencies = [
     "requests>=2.34.2",
     "python-dotenv>=1.2.4",
     "matplotlib>=3.11.2",
+    "httpx2>=2",
     "tastytrade>=13.2.0,<14",
 ]
 
@@ -36,7 +37,7 @@ dev = [
 Repository = "https://github.com/joveteo/analystBot-public"
 
 [build-system]
-requires = ["setuptools>=84.0.0", "wheel>=0.48.0"]
+requires = ["setuptools>=84.1.0", "wheel>=0.48.0"]
 build-backend = "setuptools.build_meta"
 
 [project.scripts]

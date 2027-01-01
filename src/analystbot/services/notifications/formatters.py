@@ -149,32 +149,11 @@ class MessageGenerator:
         ]
 
     @staticmethod
-    def build_table_section(data: list[dict], signal_type: str) -> str:
-        config = MessageGenerator._get_signal_config(signal_type)
-        emoji = config["emoji"]
-        heading = config["heading"]
-        column = config["column"]
-        indicator_key = config["indicator_key"]
-
-        if not data:
-            return f"{emoji} <b>{heading}</b>\n<i>No tickers found.</i>\n"
-
-        symbol_width = TableFormatter.get_symbol_width(data)
-        lines = [
-            f"{emoji} <b>{heading}</b>",
-            TableFormatter.format_header(symbol_width, column),
-        ]
-
-        lines.extend(
-            MessageGenerator._build_table_rows(data, indicator_key, symbol_width)
+    def _get_header(session_date: str | None = None) -> str:
+        day = session_date or datetime.now().strftime("%Y-%m-%d")
+        return (
+            f"{MessageGenerator.MAIN_EMOJI} <b>William's VixFix Indicator ({day})</b>"
         )
-
-        return "\n".join(lines)
-
-    @staticmethod
-    def _get_header() -> str:
-        current_date = datetime.now().strftime("%Y-%m-%d")
-        return f"{MessageGenerator.MAIN_EMOJI} <b>William's VixFix Indicator ({current_date})</b>"
 
     @staticmethod
     def _chunk_message_with_table(
@@ -242,9 +221,11 @@ class MessageGenerator:
         return chunks
 
     @staticmethod
-    def generate_buy_message(btd_data: list[dict]) -> list[str]:
+    def generate_buy_message(
+        btd_data: list[dict], session_date: str | None = None
+    ) -> list[str]:
         config = MessageGenerator._get_signal_config("BTD")
-        header = MessageGenerator._get_header()
+        header = MessageGenerator._get_header(session_date)
 
         header_parts = [
             header,

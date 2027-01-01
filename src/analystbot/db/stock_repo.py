@@ -1,4 +1,5 @@
 import sqlite3
+from collections.abc import Iterable
 from dataclasses import dataclass
 from math import isfinite
 from typing import Any
@@ -223,6 +224,32 @@ class StockRepository:
         result = cursor.fetchone()[0]
         return int(result) if result is not None else None
 
+    def get_earliest_timestamp(self, symbol: str) -> int | None:
+        row = self.conn.execute(
+            f"SELECT MIN(date) FROM {self.config.TABLE_NAME} WHERE symbol = ?",
+            (symbol,),
+        ).fetchone()
+        return int(row[0]) if row[0] is not None else None
+
+    def get_closes(self, symbol: str, dates: Iterable[int]) -> dict[int, float]:
+        wanted = set(dates)
+        if not wanted:
+            return {}
+        rows = self.conn.execute(
+            f"SELECT date, close_price FROM {self.config.TABLE_NAME} "
+            "WHERE symbol = ? AND close_price IS NOT NULL AND date BETWEEN ? AND ?",
+            (symbol, min(wanted), max(wanted)),
+        )
+        return {int(day): float(close) for day, close in rows if day in wanted}
+
+    def delete_before(self, symbol: str, timestamp: int) -> int:
+        with self.conn:
+            cursor = self.conn.execute(
+                f"DELETE FROM {self.config.TABLE_NAME} WHERE symbol = ? AND date < ?",
+                (symbol, timestamp),
+            )
+        return cursor.rowcount
+
     def get_existing_timestamps(
         self, symbol: str, limit: int | None = None
     ) -> set[int]:
@@ -240,11 +267,6 @@ class StockRepository:
             f"SELECT DISTINCT symbol FROM {self.config.TABLE_NAME} ORDER BY symbol"
         )
         return [row[0] for row in cursor.fetchall()]
-
-    def get_symbol_count(self) -> int:
-        cursor = self.conn.cursor()
-        cursor.execute(f"SELECT COUNT(DISTINCT symbol) FROM {self.config.TABLE_NAME}")
-        return int(cursor.fetchone()[0])
 
     def count_symbols_except(self, allowlist: set[str]) -> tuple[int, int]:
         normalized = self._normalize_allowlist(allowlist)

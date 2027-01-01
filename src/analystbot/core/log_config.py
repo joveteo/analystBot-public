@@ -1,11 +1,13 @@
 import logging
 import os
-from datetime import datetime
+from contextlib import suppress
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from analystbot.core.config import get_project_root
 
 DEFAULT_LOG_LEVEL = logging.INFO
+LOG_KEEP_DAYS = 180
 DEFAULT_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 DEFAULT_LOG_FORMAT = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 
@@ -64,6 +66,19 @@ def setup_logger(name: str, level: int = DEFAULT_LOG_LEVEL) -> logging.Logger:
         logger.addHandler(_create_file_handler(log_file, logging.DEBUG, formatter))
 
     return logger
+
+
+def prune_logs(keep_days: int = LOG_KEEP_DAYS) -> int:
+    if not _file_logging_enabled():
+        return 0
+    oldest = (datetime.now() - timedelta(days=keep_days)).strftime("%Y-%m-%d")
+    removed = 0
+    for path in _get_logs_dir().glob("analystbot_????-??-??.log"):
+        if path.stem.removeprefix("analystbot_") < oldest:
+            with suppress(OSError):
+                path.unlink()
+                removed += 1
+    return removed
 
 
 def log_script_start(logger: logging.Logger, script_name: str) -> None:

@@ -23,7 +23,6 @@ class SeriesPlotConfig:
     symbol: str | None = None
     kind: Literal["line", "bar"] = "line"
     frequency: str = "d"
-    caption_note: str | None = None
     mark_latest: bool = True
 
 
@@ -63,7 +62,6 @@ FRED_PLOT_CONFIGS: list[SeriesPlotConfig] = [
         description="Real Gross Domestic Product, percent change",
         kind="bar",
         frequency="q",
-        caption_note="Inflation-adjusted output. Up = expanding economy.",
     ),
     SeriesPlotConfig(
         series_id="PCECC96",
@@ -80,7 +78,6 @@ FRED_PLOT_CONFIGS: list[SeriesPlotConfig] = [
         filename="cpiaucsl.png",
         description="Consumer Price Index, percent change from year ago",
         frequency="m",
-        caption_note="Headline consumer inflation vs a year ago.",
     ),
     SeriesPlotConfig(
         series_id="PCEPI",
@@ -89,7 +86,6 @@ FRED_PLOT_CONFIGS: list[SeriesPlotConfig] = [
         filename="pcepi.png",
         description="PCE price index, percent change from year ago",
         frequency="m",
-        caption_note="Fed's preferred inflation gauge vs a year ago.",
     ),
     SeriesPlotConfig(
         series_id="PAYEMS",
@@ -99,7 +95,6 @@ FRED_PLOT_CONFIGS: list[SeriesPlotConfig] = [
         description="All Employees, Total Nonfarm",
         value_suffix="",
         frequency="m",
-        caption_note="Jobs on nonfarm payrolls. Up = hiring.",
     ),
     SeriesPlotConfig(
         series_id="UNRATE",
@@ -108,7 +103,6 @@ FRED_PLOT_CONFIGS: list[SeriesPlotConfig] = [
         filename="unrate.png",
         description="Unemployment Rate",
         frequency="m",
-        caption_note="Share of labor force without work. Up = weaker labor market.",
     ),
     SeriesPlotConfig(
         series_id="HOUST",
@@ -118,7 +112,6 @@ FRED_PLOT_CONFIGS: list[SeriesPlotConfig] = [
         description="Housing Starts: Total New Privately Owned Housing Units",
         value_suffix="",
         frequency="m",
-        caption_note="New homes started. Leading read on construction.",
     ),
     SeriesPlotConfig(
         series_id="DGS10",
@@ -127,7 +120,6 @@ FRED_PLOT_CONFIGS: list[SeriesPlotConfig] = [
         filename="dgs10.png",
         description="Benchmark long-term U.S. Treasury yield.",
         frequency="d",
-        caption_note="Benchmark long-term U.S. Treasury yield.",
     ),
     SeriesPlotConfig(
         series_id="T10Y2Y",
@@ -136,7 +128,6 @@ FRED_PLOT_CONFIGS: list[SeriesPlotConfig] = [
         filename="t10y2y.png",
         description="Below 0: inverted curve (recession risk).",
         frequency="d",
-        caption_note="Below 0: inverted curve (recession risk).",
     ),
     SeriesPlotConfig(
         series_id="STLFSI4",

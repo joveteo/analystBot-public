@@ -7,6 +7,7 @@ from typing import Optional
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 import requests
+from urllib3.exceptions import NewConnectionError
 
 from analystbot.core.log_config import setup_logger
 
@@ -24,6 +25,28 @@ _SENSITIVE_QUERY_KEYS = frozenset(
     }
 )
 _TELEGRAM_BOT_PATH_RE = re.compile(r"(bot)[^/]+", re.IGNORECASE)
+
+
+def _never_connected(exc: requests.RequestException) -> bool:
+    if isinstance(exc, requests.ConnectTimeout):
+        return True
+    pending: list[BaseException] = [exc]
+    seen: set[int] = set()
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, NewConnectionError):
+            return True
+        linked = (
+            *current.args,
+            getattr(current, "reason", None),
+            current.__cause__,
+            current.__context__,
+        )
+        pending.extend(item for item in linked if isinstance(item, BaseException))
+    return False
 
 
 def redact_url(url: str) -> str:
@@ -65,7 +88,7 @@ class RetryPolicy:
     rate_limit_delay: float = 0.5
     default_headers: dict[str, str] = field(
         default_factory=lambda: {
-            "User-Agent": "analystbot/5.3",
+            "User-Agent": "analystbot/5.4",
             "Accept": "application/json",
         }
     )
@@ -251,25 +274,14 @@ class HttpClient:
                     time.sleep(delay)
                     continue
 
-                if response.status_code in (400, 401, 403, 404):
-                    return response
-
-                if attempt < self.policy.max_retries - 1:
-                    delay = self._handle_retry(attempt)
-                    time.sleep(delay)
-                    continue
-
+                # After any other answer, or a connection that broke, the server may
+                # have acted on the request: sending it again could repeat a message.
                 return response
-
-            except requests.Timeout:
-                logger.warning(
-                    f"POST timeout for {redact_url(url)} (attempt {attempt + 1}); "
-                    "not retrying in case the server already processed the request"
-                )
-                return None
 
             except requests.RequestException as e:
                 logger.warning(f"POST failed: {format_request_error(e, url)}")
+                if not _never_connected(e):
+                    return None
                 if attempt < self.policy.max_retries - 1:
                     delay = self._handle_retry(attempt)
                     time.sleep(delay)

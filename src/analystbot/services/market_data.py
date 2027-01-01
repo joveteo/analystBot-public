@@ -10,12 +10,21 @@ from analystbot.core.config import Settings
 from analystbot.core.log_config import log_script_end, log_script_start, setup_logger
 from analystbot.core.validation import validate_symbol
 from analystbot.db import StockRepository, connect
-from analystbot.db.date_utils import unix_to_datetime
+from analystbot.db.date_utils import date_str_to_unix, unix_to_datetime
 
 logger = setup_logger("services.market_data")
 
 _NYSE_TZ = ZoneInfo("America/New_York")
 
+
+RRG_HISTORY_DAYS = 730
+RRG_MIN_HISTORY_DAYS = 600
+# A session missing from the last few is requested again on every update.
+RECHECK_SESSIONS = 10
+# A refetched close this far from the stored one means a stock split.
+RESCALE_TOLERANCE = 0.01
+# Weekends and holidays allowed between the requested and the first bar.
+HISTORY_START_SLACK = timedelta(days=10)
 
 ETF_WATCHLIST = (
     "TLT",
@@ -227,6 +236,11 @@ REQUIRED_MARKET_SYMBOLS = frozenset(
 )
 
 
+RRG_SYMBOLS = frozenset(
+    {"SPY", *(symbol for symbol in ETF_WATCHLIST if symbol.startswith("XL"))}
+)
+
+
 class TradingCalendar:
     def __init__(self):
         self.calendar = mcal.get_calendar("NYSE")
@@ -238,12 +252,40 @@ class TradingCalendar:
         close: datetime = schedule["market_close"].iloc[0].to_pydatetime()
         return close
 
+    def recent_sessions(self, last: date, count: int) -> list[int]:
+        schedule = self.calendar.schedule(
+            start_date=last - timedelta(days=2 * count + 10), end_date=last
+        )
+        return [date_str_to_unix(f"{day:%Y-%m-%d}") for day in schedule.index[-count:]]
+
 
 class MarketDataService:
     def __init__(self, settings: Settings, historical_days: int = 365):
         self.settings = settings
         self.historical_days = historical_days
         self.calendar = TradingCalendar()
+        self._recent: tuple[date, list[int]] | None = None
+
+    def _lacks_rrg_history(
+        self, symbol: str, repo: StockRepository, end_date: date
+    ) -> bool:
+        if symbol.upper() not in RRG_SYMBOLS:
+            return False
+        earliest = repo.get_earliest_timestamp(symbol)
+        oldest_needed = end_date - timedelta(days=RRG_MIN_HISTORY_DAYS)
+        return earliest is None or unix_to_datetime(earliest).date() > oldest_needed
+
+    def _first_missing_session(
+        self, symbol: str, repo: StockRepository, end_date: date
+    ) -> date | None:
+        if self._recent is None or self._recent[0] != end_date:
+            sessions = self.calendar.recent_sessions(end_date, RECHECK_SESSIONS)
+            self._recent = (end_date, sessions)
+        stored = repo.get_existing_timestamps(symbol, limit=2 * RECHECK_SESSIONS)
+        for session in self._recent[1]:
+            if stored and min(stored) < session and session not in stored:
+                return unix_to_datetime(session).date()
+        return None
 
     def get_latest_completed_market_date(
         self, current_time: datetime | None = None
@@ -267,16 +309,28 @@ class MarketDataService:
         today = datetime.now(UTC).date()
         end_date = self.get_latest_completed_market_date()
 
-        if force_full or not repo.symbol_exists(symbol):
-            start_date = today - timedelta(days=self.historical_days)
+        history_days = self.historical_days
+        if symbol.upper() in RRG_SYMBOLS:
+            history_days = max(history_days, RRG_HISTORY_DAYS)
+
+        if (
+            force_full
+            or not repo.symbol_exists(symbol)
+            or self._lacks_rrg_history(symbol, repo, end_date)
+        ):
+            start_date = today - timedelta(days=history_days)
             logger.info(f"{symbol}: Full fetch from {start_date}")
         else:
             latest_ts = repo.get_latest_timestamp(symbol)
             if latest_ts:
                 latest_dt = unix_to_datetime(latest_ts)
                 start_date = latest_dt.date()
+                missing = self._first_missing_session(symbol, repo, end_date)
+                if missing is not None and missing < start_date:
+                    logger.info(f"{symbol}: Requesting again from {missing}")
+                    start_date = missing
             else:
-                start_date = today - timedelta(days=self.historical_days)
+                start_date = today - timedelta(days=history_days)
 
         if start_date > end_date:
             logger.debug(f"{symbol}: Already up to date")
@@ -287,6 +341,39 @@ class MarketDataService:
             from_date=start_date.strftime("%Y-%m-%d"),
             to_date=end_date.strftime("%Y-%m-%d"),
         )
+
+    def scale_changed(
+        self, symbol: str, bars: list[dict[str, Any]], repo: StockRepository
+    ) -> bool:
+        fresh = {bar["date"]: bar["close"] for bar in bars}
+        for day, stored in repo.get_closes(symbol, fresh).items():
+            if stored and abs(fresh[day] / stored - 1) > RESCALE_TOLERANCE:
+                logger.warning(
+                    "%s: close of %s was stored as %s and is now %s, probably a "
+                    "stock split; refetching the full history",
+                    symbol,
+                    unix_to_datetime(day).date(),
+                    stored,
+                    fresh[day],
+                )
+                return True
+        return False
+
+    def covers_history(
+        self, request: BarRequest, bars: list[dict[str, Any]], repo: StockRepository
+    ) -> bool:
+        oldest = repo.get_earliest_timestamp(request.symbol) or 0
+        wanted = max(date_str_to_unix(request.from_date), oldest)
+        first = min((bar["date"] for bar in bars), default=None)
+        return (
+            first is not None and first <= wanted + HISTORY_START_SLACK.total_seconds()
+        )
+
+    def drop_older_bars(
+        self, request: BarRequest, bars: list[dict[str, Any]], repo: StockRepository
+    ) -> None:
+        if self.covers_history(request, bars, repo):
+            repo.delete_before(request.symbol, min(bar["date"] for bar in bars))
 
     def persist_bars(
         self,
@@ -300,27 +387,6 @@ class MarketDataService:
             f"{symbol}: fetched={fetched}, inserted={inserted}, skipped={skipped}"
         )
         return fetched, inserted, skipped
-
-    def update_symbol(
-        self,
-        symbol: str,
-        client: TastytradeClient,
-        repo: StockRepository,
-        force_full: bool = False,
-    ) -> tuple[int, int, int]:
-        if not validate_symbol(symbol):
-            logger.warning(f"Invalid symbol format: {symbol}")
-            return 0, 0, 1
-
-        plan = self.plan_update(symbol, repo, force_full)
-        if plan is None:
-            return 0, 0, 0
-
-        bars = client.get_daily_bars_range(plan.symbol, plan.from_date, plan.to_date)
-        if bars is None:
-            logger.warning(f"{symbol}: API fetch failed")
-            return 0, 0, 1
-        return self.persist_bars(symbol, bars, repo)
 
 
 def run(
@@ -384,7 +450,8 @@ def run(
             if plans:
                 fetched_by_symbol = client.get_daily_bars_batch(plans)
 
-            planned = {plan.symbol.upper() for plan in plans}
+            planned = {plan.symbol.upper(): plan for plan in plans}
+            rescaled: set[str] = set()
             for symbol in target_symbols:
                 try:
                     if symbol not in planned:
@@ -392,6 +459,10 @@ def run(
                     bars = fetched_by_symbol.get(symbol)
                     if bars is None:
                         logger.warning(f"{symbol}: API fetch failed")
+                        failed_symbols.append(symbol)
+                        continue
+                    if not force_full and service.scale_changed(symbol, bars, repo):
+                        rescaled.add(symbol)
                         failed_symbols.append(symbol)
                         continue
                     fetched, inserted, skipped = service.persist_bars(
@@ -405,6 +476,8 @@ def run(
                         fetched > 0 and inserted == 0
                     ):
                         failed_symbols.append(symbol)
+                    elif force_full:
+                        service.drop_older_bars(planned[symbol], bars, repo)
                 except Exception as e:
                     logger.error(f"Failed to update {symbol}: {e}")
                     failed_symbols.append(symbol)
@@ -413,7 +486,9 @@ def run(
                 retry_plans = [
                     plan
                     for plan in (
-                        service.plan_update(symbol, repo, force_full)
+                        service.plan_update(
+                            symbol, repo, force_full or symbol in rescaled
+                        )
                         for symbol in failed_symbols
                     )
                     if plan is not None
@@ -421,10 +496,19 @@ def run(
                 if retry_plans:
                     logger.info("Retrying %s failed symbol(s) once", len(retry_plans))
                     retry_fetched = client.get_daily_bars_batch(retry_plans)
+                    retry_by_symbol = {plan.symbol: plan for plan in retry_plans}
                     recovered: list[str] = []
                     for symbol in failed_symbols:
                         bars = retry_fetched.get(symbol)
                         if bars is None:
+                            continue
+                        full = force_full or symbol in rescaled
+                        if symbol in rescaled and not service.covers_history(
+                            retry_by_symbol[symbol], bars, repo
+                        ):
+                            logger.warning(
+                                "%s: full refetch was incomplete; not saved", symbol
+                            )
                             continue
                         try:
                             fetched, inserted, skipped = service.persist_bars(
@@ -438,6 +522,10 @@ def run(
                         total_skipped += skipped
                         if fetched > 0 and inserted > 0:
                             recovered.append(symbol)
+                            if full:
+                                service.drop_older_bars(
+                                    retry_by_symbol[symbol], bars, repo
+                                )
                     if recovered:
                         logger.info(
                             "Recovered %s symbol(s) on retry: %s",

@@ -24,6 +24,7 @@ from analystbot.services.fred_chart_catalog import (
     select_fred_chart_work,
 )
 from analystbot.services.fred_data import (
+    mark_fred_updates_sent,
     read_fred_release_calendar,
     read_fred_update_state,
     upcoming_release_date,
@@ -53,7 +54,11 @@ from analystbot.services.rrg_charts import (
 from analystbot.services.rrg_charts import (
     get_output_path as get_rrg_output_path,
 )
-from analystbot.services.session_delivery import already_sent, mark_sent
+from analystbot.services.session_delivery import (
+    already_sent,
+    latest_session_date,
+    mark_sent,
+)
 
 logger = setup_logger("services.notifications")
 
@@ -91,7 +96,8 @@ class NotificationService:
         self.settings = settings
 
     def send_vixfix_watchlist(self) -> bool:
-        if already_sent(self.settings, "vixfix"):
+        session_date = latest_session_date(self.settings)
+        if already_sent(self.settings, "vixfix", session_date):
             logger.info("VixFix already delivered for the latest session; skipping")
             return True
 
@@ -128,7 +134,7 @@ class NotificationService:
             messages_sent = 0
 
             buy_silent = not btd_data
-            buy_chunks = MessageGenerator.generate_buy_message(btd_data)
+            buy_chunks = MessageGenerator.generate_buy_message(btd_data, session_date)
             logger.info(f"Generated {len(buy_chunks)} buy message chunk(s)")
 
             for i, chunk in enumerate(buy_chunks):
@@ -168,7 +174,7 @@ class NotificationService:
                 logger.info(
                     f"VixFix watchlist sent successfully ({messages_sent} messages)"
                 )
-                mark_sent(self.settings, "vixfix")
+                mark_sent(self.settings, "vixfix", session_date)
             else:
                 logger.error(
                     f"Some messages failed to send ({messages_sent} succeeded)"
@@ -269,6 +275,7 @@ class NotificationService:
         stock_repo = StockRepository(conn)
 
         items: list[tuple[Path, str]] = []
+        sent_series: list[str] = []
         failed = 0
 
         try:
@@ -286,6 +293,7 @@ class NotificationService:
                         self._build_chart_caption(config, fred_repo, stock_repo),
                     )
                 )
+                sent_series.append(config.series_id)
 
             for combined in combined_configs:
                 chart_path = graphs_dir / combined.filename
@@ -298,6 +306,7 @@ class NotificationService:
                 items.append(
                     (chart_path, self._build_combined_caption(combined, fred_repo))
                 )
+                sent_series.extend(spec.series_id for spec in combined.series)
 
         finally:
             conn.close()
@@ -323,10 +332,12 @@ class NotificationService:
             )
 
         sent = len(items) if success else 0
-        if not success:
+        if success:
+            mark_fred_updates_sent(self.settings, sent_series)
+        else:
             failed += len(items)
         logger.info(f"FRED charts: sent={sent}, failed={failed}")
-        return sent > 0 or failed == 0
+        return failed == 0
 
     def _build_chart_caption(
         self,
@@ -401,196 +412,6 @@ class NotificationService:
             ),
         )
 
-    def send_vix_chart(self) -> bool:
-        is_valid, missing = self.settings.validate("chart_telegram")
-        if not is_valid:
-            logger.error(f"Missing chart Telegram credentials: {missing}")
-            return False
-
-        try:
-            update_state = read_fred_update_state(self.settings)
-            updated_series_ids = (
-                set(update_state["updated_series_ids"])
-                if update_state is not None
-                else set()
-            )
-            if VIX_SERIES_ID not in updated_series_ids:
-                logger.info("VIX chart delivery not due; skipping")
-                return True
-
-            return self._send_vix_chart_photo()
-        except Exception as e:
-            logger.error(f"Error sending VIX chart: {e}", exc_info=True)
-            return False
-
-    def send_vix_chart_forced(self) -> bool:
-        is_valid, missing = self.settings.validate("chart_telegram")
-        if not is_valid:
-            logger.error(f"Missing chart Telegram credentials: {missing}")
-            return False
-
-        try:
-            return self._send_vix_chart_photo()
-        except Exception as e:
-            logger.error(f"Error sending forced VIX chart: {e}", exc_info=True)
-            return False
-
-    def _send_vix_chart_photo(self) -> bool:
-        chart_path = get_vix_chart_path(self.settings)
-        if not chart_path.exists():
-            logger.error(f"VIX chart not found: {chart_path}")
-            return False
-
-        session = SessionManager.get_session()
-
-        assert self.settings.telegram_bot_token is not None
-        assert self.settings.telegram_chat_id is not None
-        client = TelegramClient(
-            self.settings.telegram_bot_token,
-            self.settings.telegram_chat_id,
-            session=session,
-        )
-
-        conn = connect(self.settings.db_path)
-        try:
-            caption = self._build_chart_caption(
-                VIX_PLOT_CONFIG, FredRepository(conn), StockRepository(conn)
-            )
-        finally:
-            conn.close()
-
-        return client.send_photo(
-            chart_path,
-            caption=caption,
-            topic_id=self.settings.telegram_chat_chart_id,
-            disable_notification=True,
-        )
-
-    def send_market_supertrend_chart(self) -> bool:
-        is_valid, missing = self.settings.validate("chart_telegram")
-        if not is_valid:
-            logger.error(f"Missing chart Telegram credentials: {missing}")
-            return False
-
-        try:
-            session = SessionManager.get_session()
-
-            assert self.settings.telegram_bot_token is not None
-            assert self.settings.telegram_chat_id is not None
-            client = TelegramClient(
-                self.settings.telegram_bot_token,
-                self.settings.telegram_chat_id,
-                session=session,
-            )
-
-            chart_path = get_output_path(self.settings)
-            if not chart_path.exists():
-                logger.error(f"Market chart not found: {chart_path}")
-                return False
-
-            chart_service = MarketChartService(self.settings)
-            conn = connect(self.settings.db_path)
-            try:
-                summaries = chart_service.compute_trend_summaries(StockRepository(conn))
-            finally:
-                conn.close()
-
-            symbols_label = " / ".join(MARKET_CHART_SYMBOLS)
-            title = (
-                f"Supertrend ({chart_service.config.atr_period}, "
-                f"{chart_service.config.factor:.1f}), 1 Year, Daily, "
-                f"{symbols_label}"
-            )
-            summary_dates = [s["date"] for s in summaries.values()]
-            date_str = (
-                max(summary_dates)
-                if summary_dates
-                else (self._get_latest_market_chart_date() or "N/A")
-            )
-            lines: list[tuple[str, str]] = []
-            for symbol in MARKET_CHART_SYMBOLS:
-                summary = summaries.get(symbol)
-                if summary is not None:
-                    lines.append(
-                        (symbol, f"{summary['emoji']} for {summary['days']} days")
-                    )
-                else:
-                    lines.append((symbol, "n/a"))
-            caption = format_image_caption(title, date_str, lines)
-
-            return client.send_photo(
-                chart_path,
-                caption=caption,
-                topic_id=self.settings.telegram_chat_chart_id,
-                disable_notification=True,
-            )
-        except Exception as e:
-            logger.error(f"Error sending market chart: {e}", exc_info=True)
-            return False
-
-    def send_market_heatmap_chart(self) -> bool:
-        from analystbot.services.heatmap_charts import (
-            HEATMAP_TITLE,
-            read_heatmap_summary,
-        )
-        from analystbot.services.heatmap_charts import (
-            get_output_path as get_heatmap_output_path,
-        )
-        from analystbot.services.heatmap_charts import (
-            get_summary_path as get_heatmap_summary_path,
-        )
-
-        is_valid, missing = self.settings.validate("chart_telegram")
-        if not is_valid:
-            logger.error(f"Missing chart Telegram credentials: {missing}")
-            return False
-
-        try:
-            session = SessionManager.get_session()
-
-            assert self.settings.telegram_bot_token is not None
-            assert self.settings.telegram_chat_id is not None
-            client = TelegramClient(
-                self.settings.telegram_bot_token,
-                self.settings.telegram_chat_id,
-                session=session,
-            )
-
-            chart_path = get_heatmap_output_path(self.settings)
-            if not chart_path.exists():
-                logger.error(f"Market heatmap not found: {chart_path}")
-                return False
-
-            summary = read_heatmap_summary(get_heatmap_summary_path(self.settings))
-            if summary is None:
-                caption = format_image_caption(
-                    format_period_heading(HEATMAP_TITLE, "d", "N/A"), "N/A"
-                )
-            else:
-                lines: list[tuple[str, str]] = [
-                    (
-                        "Advancers / Decliners",
-                        f"{summary.advancers} / {summary.decliners}",
-                    ),
-                ]
-                if summary.median_pct is not None:
-                    lines.append(("Median 1D", f"{summary.median_pct:+.2f}%"))
-                caption = format_image_caption(
-                    format_period_heading(HEATMAP_TITLE, "d", summary.date_str),
-                    summary.date_str,
-                    lines,
-                )
-
-            return client.send_photo(
-                chart_path,
-                caption=caption,
-                topic_id=self.settings.telegram_chat_chart_id,
-                disable_notification=True,
-            )
-        except Exception as e:
-            logger.error(f"Error sending market heatmap: {e}", exc_info=True)
-            return False
-
     def _get_latest_market_chart_date(self) -> str | None:
         conn = connect(self.settings.db_path)
         repo = StockRepository(conn)
@@ -608,111 +429,6 @@ class NotificationService:
 
         latest_ts = max(latest_timestamps)
         return unix_to_date_str(latest_ts)
-
-    def send_rrg_chart(self) -> bool:
-        is_valid, missing = self.settings.validate("chart_telegram")
-        if not is_valid:
-            logger.error(f"Missing chart Telegram credentials: {missing}")
-            return False
-
-        try:
-            now = datetime.now(resolve_run_timezone(self.settings))
-
-            service = RrgChartService(self.settings)
-            conn = connect(self.settings.db_path)
-            try:
-                repo = StockRepository(conn)
-                frame = service.build_weekly_frame(repo)
-            finally:
-                conn.close()
-
-            decision = evaluate_weekly_decision(self.settings, frame, now)
-            if decision.action != "due":
-                logger.info(
-                    "RRG chart delivery not due (%s); skipping", decision.action
-                )
-                return True
-
-            chart_path = get_rrg_output_path(self.settings)
-            if not chart_path.exists():
-                logger.error(f"RRG chart not found: {chart_path}")
-                return False
-
-            session = SessionManager.get_session()
-
-            assert self.settings.telegram_bot_token is not None
-            assert self.settings.telegram_chat_id is not None
-            client = TelegramClient(
-                self.settings.telegram_bot_token,
-                self.settings.telegram_chat_id,
-                session=session,
-            )
-
-            assert decision.week_ending is not None
-            caption = format_image_caption(
-                format_rrg_heading(decision.week_ending.isoformat()),
-                decision.week_ending.isoformat(),
-            )
-            success = client.send_photo(
-                chart_path,
-                caption=caption,
-                topic_id=self.settings.telegram_chat_chart_id,
-                disable_notification=True,
-            )
-
-            if success:
-                write_rrg_state(self.settings, decision.week_ending)
-
-            return success
-        except Exception as e:
-            logger.error(f"Error sending RRG chart: {e}", exc_info=True)
-            return False
-
-    def send_rrg_chart_forced(self) -> bool:
-        is_valid, missing = self.settings.validate("chart_telegram")
-        if not is_valid:
-            logger.error(f"Missing chart Telegram credentials: {missing}")
-            return False
-
-        try:
-            conn = connect(self.settings.db_path)
-            try:
-                repo = StockRepository(conn)
-                week_ending = resolve_test_week_ending(self.settings, repo)
-            finally:
-                conn.close()
-            if week_ending is None:
-                logger.error("No weekly data available for RRG chart")
-                return False
-
-            chart_path = get_rrg_output_path(self.settings)
-            if not chart_path.exists():
-                logger.error(f"RRG chart not found: {chart_path}")
-                return False
-
-            session = SessionManager.get_session()
-
-            assert self.settings.telegram_bot_token is not None
-            assert self.settings.telegram_chat_id is not None
-            client = TelegramClient(
-                self.settings.telegram_bot_token,
-                self.settings.telegram_chat_id,
-                session=session,
-            )
-
-            caption = format_image_caption(
-                format_rrg_heading(week_ending.isoformat()),
-                week_ending.isoformat(),
-            )
-            return client.send_photo(
-                chart_path,
-                caption=caption,
-                topic_id=self.settings.telegram_chat_chart_id,
-                disable_notification=True,
-            )
-        except Exception as e:
-            logger.error(f"Error sending forced RRG chart: {e}", exc_info=True)
-            return False
 
     def _stage_succeeded(self, succeeded_stages: list[str] | None, *names: str) -> bool:
         if succeeded_stages is None:
@@ -874,7 +590,12 @@ class NotificationService:
         include: list[str] | None = None,
         succeeded_stages: list[str] | None = None,
     ) -> bool:
+        if not forced and not self.settings.telegram_chat_chart_id:
+            logger.info("TELEGRAM_CHAT_CHART_ID is not set; skipping chart images")
+            return True
+
         wanted = set(include or ("supertrend", "heatmap", "vix", "rrg"))
+        vix_included = False
         try:
             items: list[tuple[Path, str]] = []
             market_items: list[str] = []
@@ -900,6 +621,7 @@ class NotificationService:
                 )
                 if spec is not None:
                     items.append(spec)
+                    vix_included = True
             if "rrg" in wanted:
                 rrg_spec = self._album_rrg_item(
                     forced=forced, succeeded_stages=succeeded_stages
@@ -939,6 +661,8 @@ class NotificationService:
                     topic_id=self.settings.telegram_chat_chart_id,
                     disable_notification=True,
                 )
+            if success and vix_included:
+                mark_fred_updates_sent(self.settings, [VIX_SERIES_ID])
             if success and not forced:
                 for item in market_items:
                     mark_sent(self.settings, item)
@@ -948,40 +672,6 @@ class NotificationService:
         except Exception as e:
             logger.error("Error sending chart album: %s", e, exc_info=True)
             return False
-
-
-def run_vixfix(settings: Settings) -> bool:
-    log_script_start(logger, "Telegram Messaging Workflow")
-    start_time = datetime.now()
-
-    try:
-        service = NotificationService(settings)
-        success = service.send_vixfix_watchlist()
-
-        log_script_end(logger, "Telegram Messaging Workflow", start_time, success)
-        return success
-
-    except Exception as e:
-        logger.error(f"Workflow failed: {e}", exc_info=True)
-        log_script_end(logger, "Telegram Messaging Workflow", start_time, False)
-        return False
-
-
-def run_fred_telegram(settings: Settings) -> bool:
-    log_script_start(logger, "FRED Telegram Workflow")
-    start_time = datetime.now()
-
-    try:
-        service = NotificationService(settings)
-        success = service.send_fred_charts()
-
-        log_script_end(logger, "FRED Telegram Workflow", start_time, success)
-        return success
-
-    except Exception as e:
-        logger.error(f"Workflow failed: {e}", exc_info=True)
-        log_script_end(logger, "FRED Telegram Workflow", start_time, False)
-        return False
 
 
 def run_fred_telegram_forced(settings: Settings, series_ids: list[str]) -> bool:
@@ -998,106 +688,6 @@ def run_fred_telegram_forced(settings: Settings, series_ids: list[str]) -> bool:
     except Exception as e:
         logger.error(f"Workflow failed: {e}", exc_info=True)
         log_script_end(logger, "FRED Telegram Workflow (forced)", start_time, False)
-        return False
-
-
-def run_vix_telegram(settings: Settings) -> bool:
-    log_script_start(logger, "VIX Chart Telegram Workflow")
-    start_time = datetime.now()
-
-    try:
-        service = NotificationService(settings)
-        success = service.send_vix_chart()
-
-        log_script_end(logger, "VIX Chart Telegram Workflow", start_time, success)
-        return success
-    except Exception as e:
-        logger.error(f"Workflow failed: {e}", exc_info=True)
-        log_script_end(logger, "VIX Chart Telegram Workflow", start_time, False)
-        return False
-
-
-def run_vix_telegram_forced(settings: Settings) -> bool:
-    log_script_start(logger, "VIX Chart Forced Telegram Workflow")
-    start_time = datetime.now()
-
-    try:
-        service = NotificationService(settings)
-        success = service.send_vix_chart_forced()
-
-        log_script_end(
-            logger, "VIX Chart Forced Telegram Workflow", start_time, success
-        )
-        return success
-    except Exception as e:
-        logger.error(f"Workflow failed: {e}", exc_info=True)
-        log_script_end(logger, "VIX Chart Forced Telegram Workflow", start_time, False)
-        return False
-
-
-def run_market_supertrend_telegram(settings: Settings) -> bool:
-    log_script_start(logger, "Market Chart Telegram Workflow")
-    start_time = datetime.now()
-
-    try:
-        service = NotificationService(settings)
-        success = service.send_market_supertrend_chart()
-
-        log_script_end(logger, "Market Chart Telegram Workflow", start_time, success)
-        return success
-    except Exception as e:
-        logger.error(f"Workflow failed: {e}", exc_info=True)
-        log_script_end(logger, "Market Chart Telegram Workflow", start_time, False)
-        return False
-
-
-def run_rrg_telegram(settings: Settings) -> bool:
-    log_script_start(logger, "RRG Chart Telegram Workflow")
-    start_time = datetime.now()
-
-    try:
-        service = NotificationService(settings)
-        success = service.send_rrg_chart()
-
-        log_script_end(logger, "RRG Chart Telegram Workflow", start_time, success)
-        return success
-    except Exception as e:
-        logger.error(f"Workflow failed: {e}", exc_info=True)
-        log_script_end(logger, "RRG Chart Telegram Workflow", start_time, False)
-        return False
-
-
-def run_market_heatmap_telegram(settings: Settings) -> bool:
-    log_script_start(logger, "Market Heatmap Telegram Workflow")
-    start_time = datetime.now()
-
-    try:
-        service = NotificationService(settings)
-        success = service.send_market_heatmap_chart()
-
-        log_script_end(logger, "Market Heatmap Telegram Workflow", start_time, success)
-        return success
-    except Exception as e:
-        logger.error(f"Workflow failed: {e}", exc_info=True)
-        log_script_end(logger, "Market Heatmap Telegram Workflow", start_time, False)
-        return False
-
-
-def run_rrg_telegram_forced(settings: Settings) -> bool:
-    log_script_start(logger, "RRG Chart Forced Telegram Workflow")
-    start_time = datetime.now()
-
-    try:
-        service = NotificationService(settings)
-        success = service.send_rrg_chart_forced()
-
-        log_script_end(
-            logger, "RRG Chart Forced Telegram Workflow", start_time, success
-        )
-        return success
-    except Exception as e:
-        logger.error(f"Workflow failed: {e}", exc_info=True)
-        log_script_end(logger, "RRG Chart Forced Telegram Workflow", start_time, False)
         return False
 
 
